@@ -1,0 +1,9 @@
+{
+  "name": "zv-tanuloapp",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Záróvizsga tanulóapp",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=20" }
+}
