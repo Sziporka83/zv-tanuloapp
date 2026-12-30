@@ -107,6 +107,16 @@ function page(res, code, title, body) {
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 http.createServer((req, res) => {
+  // Az app telepítéséhez (Android) a manifest és az ikonok belépés nélkül is elérhetők; jegyzetet nem tartalmaznak.
+  const PUBLIC = new Set(['/manifest.json', '/icon-192.png', '/icon-512.png']);
+  const pth = (req.url || '/').split('?')[0];
+  if (PUBLIC.has(pth)) {
+    return fs.readFile(path.join(ROOT, pth.slice(1)), (err, data) => {
+      if (err) return page(res, 404, 'Nincs ilyen fájl', '');
+      res.writeHead(200, { 'Content-Type': TYPES[path.extname(pth)] || 'application/octet-stream', 'Cache-Control': 'public, max-age=3600' });
+      res.end(data);
+    });
+  }
   if (!ALLOWED.length && (req.url || '').startsWith('/api/')) return json(res, 503, { error: 'not_configured' });
   if (!ALLOWED.length) return page(res, 503, 'Még nincs beállítva', '<p>Az ALLOWED_USERS alkalmazásbeállítás hiányzik, ezért az oldal semmit nem szolgál ki.</p>');
   const u = who(req);
