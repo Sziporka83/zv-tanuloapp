@@ -186,9 +186,52 @@ let db=null,base='',loaded=false;
 const dirty=new Set();let ft=null,tries=0;
 
 function lsSave(){try{localStorage.setItem(LS,JSON.stringify(S))}catch(e){}}
-function save(k){dirty.add(k);lsSave();clearTimeout(ft);ft=setTimeout(flush,700)}
+/* szerveres szinkron (önálló app az Azure-on) */
+const SY='zv.sync.v1';let srv=false,SYN={u:{},pend:{},last:0},hadSyn=false,pullT=null;
+try{const r=localStorage.getItem(SY);if(r){const o=JSON.parse(r);if(o&&o.u){SYN=o;SYN.pend=SYN.pend||{};hadSyn=true}}}catch(e){}
+function synSave(){try{localStorage.setItem(SY,JSON.stringify(SYN))}catch(e){}}
+const docKey=k=>k.startsWith('x_')?'t_'+k.slice(2):k;
+function synMark(k,base){const dk=docKey(k);SYN.u[dk]=base?1:Date.now();SYN.pend[dk]=1;synSave()}
+function save(k){dirty.add(k);synMark(k);lsSave();clearTimeout(ft);ft=setTimeout(flush,700)}
+function saveBase(k){dirty.add(k);synMark(k,true);lsSave();clearTimeout(ft);ft=setTimeout(flush,700)}
+function mergeDoc(key,a,b){
+ if(!a)return b;if(!b)return a;
+ const [n,o]=(a.u||0)>=(b.u||0)?[a,b]:[b,a];
+ if(!n.d||!o.d)return n;
+ if(key==='log'){const days={...(o.d.days||{})};for(const[k,v]of Object.entries(n.d.days||{})){const w=days[k]||{};days[k]={r:Math.max(v.r||0,w.r||0),q:Math.max(v.q||0,w.q||0),c:Math.max(v.c||0,w.c||0)}}return{u:n.u,d:{...n.d,days}}}
+ if(key.startsWith('t_')){const better=(x,y)=>(x.lr||0)!==(y.lr||0)?(x.lr||0)>(y.lr||0):(x.reps||0)>(y.reps||0);const om=new Map((o.d.cards||[]).map(c=>[c.id,c]));const cards=(n.d.cards||[]).map(c=>{const p=om.get(c.id);return p&&better(p,c)?p:c});for(const c of o.d.cards||[])if(!cards.some(x=>x.id===c.id)&&(c.lr||0)>(n.u||0))cards.push(c);return{u:n.u,d:{...n.d,cards}}}
+ return n;
+}
+function docData(k){if(k==='meta')return clone(S.meta);if(k==='log')return clone(S.log);const t=S.topics[k.slice(2)];return t?clone(t):null}
+function applyDoc(k,d){const before=JSON.stringify(docData(k));if(k==='meta'){if(d)S.meta=d}else if(k==='log'){S.log=d||{k:'log',days:{}}}else{const id=k.slice(2);if(d)S.topics[id]=d;else delete S.topics[id]}return before!==JSON.stringify(docData(k))}
+function applyServer(docs){let ch=false;for(const[k,v]of Object.entries(docs||{})){const loc={u:SYN.u[k]||0,d:docData(k)};const m=SYN.pend[k]?mergeDoc(k,loc,v):mergeDoc(k,{u:0,d:loc.d},v);if(applyDoc(k,m.d))ch=true;if(!SYN.pend[k])SYN.u[k]=m.u}synSave();if(ch)lsSave();return ch}
+function softRender(){const a=document.activeElement;if(a&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))return;applyMode();render()}
+async function srvConnect(){
+ let r;try{r=await timeout(fetch('api/sync?since='+(hadSyn?SYN.last:0),{credentials:'same-origin',cache:'no-store'}),15000)}catch(e){return false}
+ if(r.status===401||r.status===403){setSync('Belépés szükséges a mentéshez');return true}
+ if(!r.ok||!(r.headers.get('content-type')||'').includes('json'))return false;
+ const j=await r.json();srv=true;
+ if(!hadSyn){for(const k of ['meta','log',...Object.keys(S.topics).map(id=>'t_'+id)])if(!(k in (j.docs||{}))){SYN.u[k]=SYN.u[k]||1;SYN.pend[k]=1}}
+ applyServer(j.docs);SYN.last=j.now||SYN.last;synSave();
+ loaded=true;setSync(Object.keys(SYN.pend).length?'Szinkronizálás…':'Mentve a fiókodba');applyMode();render();srvFlush();
+ clearInterval(pullT);pullT=setInterval(srvPull,60000);
+ document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){srvFlush();srvPull()}});
+ window.addEventListener('online',()=>{srvFlush();srvPull()});
+ return true;
+}
+async function srvPull(){if(!srv)return;try{const r=await fetch('api/sync?since='+SYN.last,{credentials:'same-origin',cache:'no-store'});if(!r.ok)return;const j=await r.json();const ch=applyServer(j.docs);SYN.last=Math.max(SYN.last,j.now||0);synSave();if(ch)softRender()}catch(e){}}
+let srvBusy=false;
+async function srvFlush(){
+ if(!srv||srvBusy)return;const ks=Object.keys(SYN.pend);if(!ks.length){setSync('Mentve a fiókodba');return}
+ srvBusy=true;const sent={},docs={};for(const k of ks){sent[k]=SYN.u[k]||Date.now();docs[k]={u:sent[k],d:docData(k)}}
+ try{const r=await timeout(fetch('api/sync',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({docs})}),30000);if(!r.ok)throw new Error(r.status);const j=await r.json();
+  let ch=false;for(const[k,v]of Object.entries(j.docs||{})){if((SYN.u[k]||0)===sent[k]){delete SYN.pend[k];SYN.u[k]=v.u;if(applyDoc(k,v.d))ch=true}}
+  synSave();if(ch){lsSave();softRender()}tries=0;setSync(Object.keys(SYN.pend).length?'Szinkronizálás…':'Mentve a fiókodba');srvBusy=false;if(Object.keys(SYN.pend).length)setTimeout(srvFlush,500)}
+ catch(e){srvBusy=false;setSync('Offline – helyben mentve, később szinkronizál');tries=Math.min(tries+1,6);clearTimeout(ft);ft=setTimeout(flush,5000*tries)}
+}
 function dataFor(k){if(k==='meta')return clone(S.meta);if(k==='log')return clone(S.log);const t=S.topics[k.slice(2)];return t?clone(t):null}
 async function flush(){
+ if(srv)return srvFlush();
  if(!db||!loaded)return;
  const ks=[...dirty];dirty.clear();let bad=false;
  for(const k of ks){try{
@@ -204,7 +247,7 @@ const timeout=(p,ms)=>Promise.race([p,new Promise((_,r)=>setTimeout(()=>r(new Er
 
 async function connect(){
  try{
-  if(!window.claude?.use){setSync('Csak ezen az eszközön');return}
+  if(!window.claude?.use){if(location.protocol.startsWith('http')&&await srvConnect())return;setSync('Csak ezen az eszközön');return}
   const [d,u]=await Promise.all([claude.use('db'),claude.use('user')]);
   if(!d||!u){setSync('Csak ezen az eszközön');return}
   const id=await u.id();if(!id){setSync('Csak ezen az eszközön');return}
@@ -228,7 +271,7 @@ const topicsOf=sid=>Object.values(S.topics).filter(t=>t.set===sid).sort((a,b)=>(
 const PAL=['#3b7be8','#e5603f','#129a94','#9b5de5','#e04f8a','#b07a35'];
 const DEF_SUBJ=[{id:'arch',name:'Számítógép és hálózati architektúrák',c:'#3b7be8',r:[1,7]},{id:'prog',name:'Programozás 1.',c:'#e5603f',r:[8,14]},{id:'adb',name:'Adatbáziskezelés',c:'#129a94',r:[15,20]}];
 const DEF_SUBJ2=[{id:'sft',name:'Szoftverfejlesztési technológiák',c:'#9b5de5',r:[1,8]},{id:'prog3',name:'Programozás 3.',c:'#e04f8a',r:[9,15]},{id:'web',name:'Web programozás',c:'#b07a35',r:[16,22]}];
-function importZv2(silent){return fetch('zv2.json').then(r=>{if(!r.ok)throw 0;return r.json()}).then(d=>{let c=0;for(const t of d.topics||[]){if(!S.topics[t.id]){S.topics[t.id]=t;save('t_'+t.id);c++}}S.meta.imp={...(S.meta.imp||{}),zv2:1};save('meta');if(c)toast(c+' ZV2 tétel betöltve');migrate()})}
+function importZv2(silent){return fetch('zv2.json').then(r=>{if(!r.ok)throw 0;return r.json()}).then(d=>{let c=0;for(const t of d.topics||[]){if(!S.topics[t.id]){S.topics[t.id]=t;saveBase('t_'+t.id);c++}}S.meta.imp={...(S.meta.imp||{}),zv2:1};save('meta');if(c)toast(c+' ZV2 tétel betöltve');migrate()})}
 const subjs=()=>cur().subjects||[];
 const subjOf=t=>(S.meta.sets.find(x=>x.id===t.set)?.subjects||[]).find(x=>x.id===t.subj);
 const numB=t=>{const j=subjOf(t);return `<span class="num"${j?` style="background:${esc(j.c)};color:#fff"`:''}>${esc(t.n||'•')}</span>`};
@@ -240,7 +283,7 @@ function migrate(){
  if(!S.meta.imp?.zv2&&!S.topics.z2t1&&!topicsOf('zv2').length){S.meta.imp={...(S.meta.imp||{}),zv2:1};importZv2().catch(()=>{S.meta.imp.zv2=0;render()})}
  if(!S.meta.imp?.fx02){S.meta.imp={...(S.meta.imp||{}),fx02:1};const fx=v=>typeof v==='string'?v.replace(/\x02/g,'-'):v;for(const t of Object.values(S.topics)){if(!/^z[12]t/.test(t.id))continue;const b=JSON.stringify(t);if(b.indexOf('\\u0002')<0)continue;t.title=fx(t.title);t.outline=fx(t.outline);for(const c of t.cards||[]){c.q=fx(c.q);c.a=fx(c.a);c.exp=fx(c.exp)}touch(t)}save('meta')}
  const z=S.meta.sets.find(x=>x.id==='zv1');if(!z){render();return}
- if(!window.claude?.use&&!S.meta.imp?.zv1&&!topicsOf('zv1').length){S.meta.imp={...(S.meta.imp||{}),zv1:1};fetch('zv1.json').then(r=>{if(!r.ok)throw 0;return r.json()}).then(d=>{for(const t of d.topics||[])if(!S.topics[t.id]){S.topics[t.id]=t;save('t_'+t.id)}save('meta');migrate()}).catch(()=>{S.meta.imp.zv1=0;render()});return}
+ if(!window.claude?.use&&!S.meta.imp?.zv1&&!topicsOf('zv1').length){S.meta.imp={...(S.meta.imp||{}),zv1:1};fetch('zv1.json').then(r=>{if(!r.ok)throw 0;return r.json()}).then(d=>{for(const t of d.topics||[])if(!S.topics[t.id]){S.topics[t.id]=t;saveBase('t_'+t.id)}save('meta');migrate()}).catch(()=>{S.meta.imp.zv1=0;render()});return}
  if(!z.subjects){z.subjects=DEF_SUBJ.map(({id,name,c})=>({id,name,c}));save('meta')}
  for(const t of Object.values(S.topics)){const m=/^z1t(\d+)$/.exec(t.id);if(m&&t.set==='zv1'&&t.subj===undefined){const d=DEF_SUBJ.find(x=>+m[1]>=x.r[0]&&+m[1]<=x.r[1]);if(d&&z.subjects.some(x=>x.id===d.id)){t.subj=d.id;touch(t)}}}
  if(!S.meta.imp?.zv1q&&S.topics.z1t1){S.meta.imp={...(S.meta.imp||{}),zv1q:1};fetch('zv1q.json').then(r=>{if(!r.ok)throw 0;return r.json()}).then(d=>{let c=0;for(const[id,qs]of Object.entries(d)){const t=S.topics[id];if(!t)continue;t.quiz=t.quiz||[];for(const q of qs)if(!t.quiz.some(x=>x.id===q.id)){t.quiz.push(q);c++}touch(t)}save('meta');if(c)toast(c+' új kvízkérdés került a ZV1 tételeihez');render()}).catch(()=>{S.meta.imp.zv1q=0})}
@@ -438,7 +481,7 @@ function rate(g){
  const R=V.review,it=R.q.shift(),t=S.topics[it.t],c=t.cards.find(x=>x.id===it.c);
  if(!R.free||g===0||true){const iv=nextIv(c,g);c.ef=Math.max(1.3,(c.ef||2.5)+[-.2,-.15,0,.15][g]);
   if(g===0){c.iv=0;c.reps=0;c.due=today();R.q.splice(Math.min(R.q.length,3),0,it)}
-  else{c.iv=iv;c.reps=(c.reps||0)+1;c.due=addDays(today(),iv)}}
+  else{c.iv=iv;c.reps=(c.reps||0)+1;c.due=addDays(today(),iv)}c.lr=Date.now()}
  R.done++;R.show=false;R.cid=null;logAct('r');touch(t);render();
 }
 
