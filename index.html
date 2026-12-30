@@ -302,7 +302,7 @@ function migrate(){
  let z5=S.meta.sets.find(x=>x.id==='zv5');
  if(!z5){z5={...SET5,subjects:[...DEF_SUBJ,...DEF_SUBJ2].map(({id,name,c})=>({id,name,c}))};S.meta.sets.push(z5);save('meta')}
  if(!S.meta.imp?.zv5&&!S.topics['z5t1_1']){S.meta.imp={...(S.meta.imp||{}),zv5:1};importZv5().catch(()=>{S.meta.imp.zv5=0})}
- if(!S.meta.imp?.zv5c&&S.topics['z5t1_1']){S.meta.imp={...(S.meta.imp||{}),zv5c:1};fetch('zv5c.json').then(r=>{if(!r.ok)throw 0;return r.json()}).then(d=>{let c=0,q=0;for(const[id,x]of Object.entries(d)){const t=S.topics[id];if(!t)continue;t.cards=t.cards||[];t.quiz=t.quiz||[];let ch=false;for(const k of x.cards||[])if(!t.cards.some(y=>y.id===k.id)){t.cards.push(k);c++;ch=true}for(const k of x.quiz||[])if(!t.quiz.some(y=>y.id===k.id)){t.quiz.push(k);q++;ch=true}if(ch)touch(t)}save('meta');if(c||q)toast(c+' kártya és '+q+' kvízkérdés a ZV 5 percesbe');render()}).catch(()=>{S.meta.imp.zv5c=0})}
+ if(!S.meta.imp?.zv5c2&&S.topics['z5t1_1']){S.meta.imp={...(S.meta.imp||{}),zv5c:1,zv5c2:1};fetch('zv5c.json').then(r=>{if(!r.ok)throw 0;return r.json()}).then(d=>{let c=0,q=0;for(const[id,x]of Object.entries(d)){const t=S.topics[id];if(!t)continue;t.cards=t.cards||[];t.quiz=t.quiz||[];let ch=false;const old=/^z5[cq]\d/;const nc=t.cards.filter(y=>!old.test(y.id||'')),nq=t.quiz.filter(y=>!old.test(y.id||''));if(nc.length!==t.cards.length||nq.length!==t.quiz.length){t.cards=nc;t.quiz=nq;ch=true}for(const k of x.cards||[])if(!t.cards.some(y=>y.id===k.id)){t.cards.push(k);c++;ch=true}for(const k of x.quiz||[])if(!t.quiz.some(y=>y.id===k.id)){t.quiz.push(k);q++;ch=true}if(ch)touch(t)}save('meta');if(c||q)toast(c+' kártya és '+q+' kvízkérdés a ZV 5 percesbe');render()}).catch(()=>{S.meta.imp.zv5c2=0})}
  if(!S.meta.imp?.fx02){S.meta.imp={...(S.meta.imp||{}),fx02:1};const fx=v=>typeof v==='string'?v.replace(/\x02/g,'-'):v;for(const t of Object.values(S.topics)){if(!/^z[12]t/.test(t.id))continue;const b=JSON.stringify(t);if(b.indexOf('\\u0002')<0)continue;t.title=fx(t.title);t.outline=fx(t.outline);for(const c of t.cards||[]){c.q=fx(c.q);c.a=fx(c.a);c.exp=fx(c.exp)}touch(t)}save('meta')}
  const z=S.meta.sets.find(x=>x.id==='zv1');if(!z){render();return}
  if(!window.claude?.use&&!S.meta.imp?.zv1&&!topicsOf('zv1').length){S.meta.imp={...(S.meta.imp||{}),zv1:1};fetch('zv1.json').then(r=>{if(!r.ok)throw 0;return r.json()}).then(d=>{for(const t of d.topics||[])if(!S.topics[t.id]){S.topics[t.id]=t;saveBase('t_'+t.id)}save('meta');migrate()}).catch(()=>{S.meta.imp.zv1=0;render()});return}
@@ -482,6 +482,7 @@ function vKartyak(){
 }
 function choiceOpts(t,c){
  const pool=a=>[...new Set(a.filter(x=>x.id!==c.id&&x.a.trim()!==c.a.trim()).map(x=>x.a))];
+ if(Array.isArray(c.w)&&c.w.length>=3)return shuffle([{a:c.a,ok:true},...shuffle(c.w).slice(0,3).map(a=>({a,ok:false}))]);
  let d=shuffle(pool(t.cards)).slice(0,3);
  if(d.length<3){const j=t.subj;const more=shuffle(pool(topicsOf(t.set).filter(x=>x.id!==t.id&&(!j||x.subj===j)).flatMap(x=>x.cards||[]))).filter(a=>!d.includes(a));d=d.concat(more.slice(0,3-d.length))}
  if(d.length<3){d=d.concat(shuffle(pool(topicsOf(t.set).flatMap(x=>x.cards||[]))).filter(a=>!d.includes(a)).slice(0,3-d.length))}
