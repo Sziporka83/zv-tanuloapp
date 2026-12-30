@@ -82,7 +82,7 @@ const PORT = process.env.PORT || 8080;
 const ALLOWED = (process.env.ALLOWED_USERS || '')
   .split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
 const FILES = new Set(['index.html', 'manifest.json', 'sw.js', 'icon-192.png', 'icon-512.png',
-  'zv1.json', 'zv1q.json', 'zv1e.json', 'zv2.json']);
+  'zv1.json', 'zv1q.json', 'zv1e.json', 'zv2.json', 'zv5.json']);
 const TYPES = { '.html': 'text/html; charset=utf-8', '.json': 'application/json; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8', '.png': 'image/png' };
 
